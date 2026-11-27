@@ -1,15 +1,50 @@
 <script setup lang="ts">
-import type { SiteLink } from "../data/navigation";
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 
+import type { SiteLink } from "../data/navigation";
 import { trackOutboundClick } from "../services/analytics";
 
-const props = defineProps<{
-  categoryTitle: string;
-  site: SiteLink;
-}>();
+const props = withDefaults(
+  defineProps<{
+    categoryTitle: string;
+    site: SiteLink;
+    eager?: boolean;
+  }>(),
+  {
+    eager: false,
+  },
+);
 
-const iconSrc = computed(() => props.site.iconUrl ?? `/assets/images/logos/${props.site.icon}`);
+const DEFAULT_ICON_URL = "/assets/images/logos/default.png";
+const fallbackStep = ref(0);
+
+const localBundledIconSrc = computed(() => {
+  const icon = props.site.icon.trim();
+  if (!icon || icon.includes("/") || icon.startsWith("http")) {
+    return DEFAULT_ICON_URL;
+  }
+  return `/assets/images/logos/${encodeURIComponent(icon)}`;
+});
+
+const iconCandidates = computed(() => {
+  const primary = props.site.iconUrl ?? localBundledIconSrc.value;
+  return Array.from(new Set([primary, localBundledIconSrc.value, DEFAULT_ICON_URL]));
+});
+
+const iconSrc = computed(() => iconCandidates.value[fallbackStep.value] ?? DEFAULT_ICON_URL);
+
+watch(
+  () => [props.site.iconUrl, props.site.icon],
+  () => {
+    fallbackStep.value = 0;
+  },
+);
+
+function handleIconError() {
+  if (fallbackStep.value < iconCandidates.value.length - 1) {
+    fallbackStep.value += 1;
+  }
+}
 
 function handleClick() {
   trackOutboundClick({
@@ -38,8 +73,9 @@ function handleClick() {
           width="44"
           height="44"
           :alt="site.title"
-          loading="lazy"
+          :loading="eager ? undefined : 'lazy'"
           decoding="async"
+          @error="handleIconError"
         />
       </div>
       <div class="site-card__body">

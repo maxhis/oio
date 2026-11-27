@@ -16,6 +16,7 @@ import {
   Mail,
   Menu,
   PenTool,
+  Search,
   Server,
   Sparkles,
   Smartphone,
@@ -31,6 +32,7 @@ export const uiIcons = {
   mail: Mail,
   github: Github,
   chevronUp: ChevronUp,
+  search: Search,
 } satisfies Record<string, Component>;
 
 export const categoryIcons = {

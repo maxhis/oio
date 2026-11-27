@@ -3,9 +3,15 @@ import type { Category } from "../data/navigation";
 import { categoryIcons } from "../icons";
 import SiteCard from "./SiteCard.vue";
 
-const props = defineProps<{
-  category: Category;
-}>();
+const props = withDefaults(
+  defineProps<{
+    category: Category;
+    isFirst?: boolean;
+  }>(),
+  {
+    isFirst: false,
+  },
+);
 
 function getCategoryIcon(icon: string) {
   return categoryIcons[icon] ?? categoryIcons.featured;
@@ -30,6 +36,7 @@ function getCategoryIcon(icon: string) {
         :key="`${props.category.title}-${site.title}`"
         :category-title="props.category.title"
         :site="site"
+        :eager="props.isFirst"
       />
     </div>
   </section>

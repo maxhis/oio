@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import "../styles/admin.css";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { GripVertical, ImagePlus, Link2, Pencil, RefreshCcw, Upload, X } from "lucide-vue-next";
 import { RouterLink } from "vue-router";

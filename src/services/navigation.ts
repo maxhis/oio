@@ -1,9 +1,10 @@
 import { buildPublicLogoUrl } from "../config/logos";
-import { navigationCategories, type Category } from "../data/navigation";
+import type { Category } from "../data/navigation";
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
 
 let bootstrappedCategories: Category[] | null | undefined;
+let cachedFallbackCategories: Category[] | null = null;
 
 function isSiteRecord(value: unknown): boolean {
   if (!value || typeof value !== "object") {
@@ -47,7 +48,15 @@ function isCategoryRecord(value: unknown): value is Category {
   );
 }
 
-export const fallbackNavigationCategories = withPublicIconUrls(navigationCategories);
+async function loadFallbackNavigationCategories(): Promise<Category[]> {
+  if (cachedFallbackCategories) {
+    return cachedFallbackCategories;
+  }
+
+  const { navigationCategories } = await import("../data/navigation");
+  cachedFallbackCategories = withPublicIconUrls(navigationCategories);
+  return cachedFallbackCategories;
+}
 
 function readBootstrappedCategories(): Category[] | null {
   if (bootstrappedCategories !== undefined) {
@@ -68,7 +77,7 @@ function readBootstrappedCategories(): Category[] | null {
 }
 
 export function getInitialNavigationCategories(): Category[] {
-  return readBootstrappedCategories() ?? fallbackNavigationCategories;
+  return readBootstrappedCategories() ?? [];
 }
 
 export async function loadNavigationCategories(): Promise<Category[]> {
@@ -98,6 +107,6 @@ export async function loadNavigationCategories(): Promise<Category[]> {
     return payload.categories;
   } catch (error) {
     console.warn("Failed to load navigation from API, using local fallback.", error);
-    return fallbackNavigationCategories;
+    return loadFallbackNavigationCategories();
   }
 }

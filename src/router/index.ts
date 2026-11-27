@@ -1,9 +1,10 @@
 import { createRouter, createWebHistory } from "vue-router";
 
-import AboutView from "../views/AboutView.vue";
-import AdminView from "../views/AdminView.vue";
 import HomeView from "../views/HomeView.vue";
-import NotFoundView from "../views/NotFoundView.vue";
+
+const AboutView = () => import("../views/AboutView.vue");
+const AdminView = () => import("../views/AdminView.vue");
+const NotFoundView = () => import("../views/NotFoundView.vue");
 
 const homeMeta = {
   title: "OIO - 开发者网址导航",
@@ -29,6 +30,7 @@ const notFoundMeta = {
   description: "你访问的页面不存在，返回 OIO 浏览开发者导航。",
   keywords: "404,开发者网址导航",
   image: "/assets/images/oio_banner.png",
+  robots: "noindex, nofollow",
   bodyClass: "not-found-body",
 };
 
@@ -37,6 +39,7 @@ const adminMeta = {
   description: "受 Cloudflare Access 保护的 OIO 后台，用于维护导航数据。",
   keywords: "admin,cloudflare access,d1,r2,导航后台",
   image: "/assets/images/oio_banner.png",
+  robots: "noindex, nofollow",
   bodyClass: "admin-body",
 };
 

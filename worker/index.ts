@@ -39,6 +39,10 @@ interface R2BucketLike {
   ): Promise<unknown>;
 }
 
+interface ExecutionContextLike {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
 interface Env {
   ASSETS: AssetFetcher;
   DB: D1DatabaseLike;
@@ -122,16 +126,21 @@ interface SiteSubmissionPayload {
 
 const LONG_CACHE_CONTROL = "public, max-age=31536000, immutable";
 const NAVIGATION_CACHE_CONTROL = "public, max-age=300, stale-while-revalidate=3600";
-const HOME_PAGE_CACHE_CONTROL = "public, max-age=300, stale-while-revalidate=3600";
+const HOME_PAGE_CACHE_CONTROL = "public, max-age=0, must-revalidate";
 const SITE_LOOKUP_BROWSER_USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36";
 const SITE_LOOKUP_USER_AGENT =
   "Mozilla/5.0 (compatible; oio-site-metadata/1.0; +https://oio.15tar.com)";
 const ADMIN_LOGO_MAX_BYTES = 2_500_000;
+const REMOTE_FETCH_TIMEOUT_MS = 8_000;
+const ICON_FETCH_TIMEOUT_MS = 5_000;
+const MAX_ICON_CANDIDATES = 6;
 const SUBMISSION_SHORT_WINDOW_MS = 60 * 1000;
 const SUBMISSION_LONG_WINDOW_MS = 24 * 60 * 60 * 1000;
 const SUBMISSION_MAX_PER_MINUTE = 3;
 const SUBMISSION_MAX_PER_DAY = 15;
+
+let hasEnsuredSubmissionSchema = false;
 
 class SubmissionGuardError extends Error {
   status: number;
@@ -254,6 +263,71 @@ function isExternalHttpUrl(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+function isPrivateOrLocalHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+
+  if (
+    !normalized
+    || normalized === "localhost"
+    || normalized.endsWith(".localhost")
+    || normalized.endsWith(".local")
+    || normalized.endsWith(".internal")
+    || normalized === "::1"
+    || normalized.startsWith("fe80:")
+    || normalized.startsWith("fc")
+    || normalized.startsWith("fd")
+  ) {
+    return true;
+  }
+
+  const ipv4Match = normalized.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+
+  if (!ipv4Match) {
+    return false;
+  }
+
+  const [a, b] = [Number.parseInt(ipv4Match[1], 10), Number.parseInt(ipv4Match[2], 10)];
+
+  return (
+    a === 0
+    || a === 10
+    || a === 127
+    || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168)
+    || (a === 100 && b >= 64 && b <= 127)
+  );
+}
+
+function assertSafePublicUrl(url: string): void {
+  let parsedUrl: URL;
+
+  try {
+    parsedUrl = new URL(url);
+  } catch {
+    throw new Error("请填写有效的公网网站地址。");
+  }
+
+  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+    throw new Error("仅支持 http 或 https 链接。");
+  }
+
+  if (isPrivateOrLocalHostname(parsedUrl.hostname)) {
+    throw new Error("不允许请求本地或内网地址。");
+  }
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = REMOTE_FETCH_TIMEOUT_MS,
+): Promise<Response> {
+  return fetch(url, {
+    ...init,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
 }
 
 function sanitizeKeySegment(value: string): string {
@@ -453,10 +527,15 @@ async function storeAdminLogoBuffer(
 
 async function importAdminLogoFromRemoteUrl(env: Env, rawUrl: string, siteUrl = ""): Promise<StoredAdminLogo> {
   const imageUrl = normalizeExternalUrl(rawUrl);
-  const response = await fetch(imageUrl, {
-    redirect: "follow",
-    headers: buildSiteLookupHeaders("image"),
-  });
+  assertSafePublicUrl(imageUrl);
+  const response = await fetchWithTimeout(
+    imageUrl,
+    {
+      redirect: "follow",
+      headers: buildSiteLookupHeaders("image"),
+    },
+    REMOTE_FETCH_TIMEOUT_MS,
+  );
 
   if (!response.ok) {
     throw new Error(`拉取远程 logo 失败，状态码 ${response.status}。`);
@@ -598,36 +677,52 @@ async function fetchSiteIcon(
   const attemptedUrls = Array.from(new Set([
     ...candidateUrls,
     createAbsoluteUrl("/favicon.ico", siteUrl),
-  ]));
+  ]))
+    .filter((candidateUrl) => {
+      try {
+        assertSafePublicUrl(candidateUrl);
+        return true;
+      } catch {
+        return false;
+      }
+    })
+    .slice(0, MAX_ICON_CANDIDATES);
   const siteHost = sanitizeKeySegment(extractHostname(siteUrl));
 
   for (const candidateUrl of attemptedUrls) {
-    for (const userAgent of [SITE_LOOKUP_BROWSER_USER_AGENT, SITE_LOOKUP_USER_AGENT]) {
+    for (const [uaIndex, userAgent] of [SITE_LOOKUP_BROWSER_USER_AGENT, SITE_LOOKUP_USER_AGENT].entries()) {
       let response: Response;
 
       try {
-        response = await fetch(candidateUrl, {
-          redirect: "follow",
-          headers: buildSiteLookupHeaders("image", userAgent),
-        });
+        response = await fetchWithTimeout(
+          candidateUrl,
+          {
+            redirect: "follow",
+            headers: buildSiteLookupHeaders("image", userAgent),
+          },
+          ICON_FETCH_TIMEOUT_MS,
+        );
       } catch {
-        continue;
+        break;
       }
 
       if (!response.ok) {
-        continue;
+        if (uaIndex === 0 && isMetadataFetchBlockedStatus(response.status)) {
+          continue;
+        }
+        break;
       }
 
       const contentLength = Number.parseInt(response.headers.get("content-length") ?? "", 10);
 
       if (Number.isFinite(contentLength) && contentLength > 2_500_000) {
-        continue;
+        break;
       }
 
       const body = await response.arrayBuffer();
 
       if (body.byteLength === 0) {
-        continue;
+        break;
       }
 
       const extension = inferExtensionFromContentType(response.headers.get("content-type"))
@@ -697,6 +792,7 @@ async function persistSiteIconIfNeeded(
 
 async function resolveSiteMetadata(env: Env, rawUrl: string): Promise<ResolvedSiteMetadata> {
   const normalizedUrl = normalizeExternalUrl(rawUrl);
+  assertSafePublicUrl(normalizedUrl);
   void env;
 
   let response: Response | null = null;
@@ -704,10 +800,14 @@ async function resolveSiteMetadata(env: Env, rawUrl: string): Promise<ResolvedSi
 
   for (const userAgent of [SITE_LOOKUP_BROWSER_USER_AGENT, SITE_LOOKUP_USER_AGENT]) {
     try {
-      response = await fetch(normalizedUrl, {
-        redirect: "follow",
-        headers: buildSiteLookupHeaders("document", userAgent),
-      });
+      response = await fetchWithTimeout(
+        normalizedUrl,
+        {
+          redirect: "follow",
+          headers: buildSiteLookupHeaders("document", userAgent),
+        },
+        REMOTE_FETCH_TIMEOUT_MS,
+      );
     } catch {
       continue;
     }
@@ -956,6 +1056,10 @@ function getSubmissionClientFingerprintSource(request: Request): string {
 }
 
 async function ensureSubmissionProtectionSchema(env: Env): Promise<void> {
+  if (hasEnsuredSubmissionSchema) {
+    return;
+  }
+
   await env.DB.batch([
     env.DB.prepare(`
       CREATE TABLE IF NOT EXISTS submission_attempts (
@@ -973,9 +1077,14 @@ async function ensureSubmissionProtectionSchema(env: Env): Promise<void> {
       ON submission_attempts (created_at DESC)
     `),
   ]);
+
+  hasEnsuredSubmissionSchema = true;
 }
 
-async function enforceSubmissionRateLimit(request: Request, env: Env): Promise<void> {
+async function checkSubmissionRateLimit(
+  request: Request,
+  env: Env,
+): Promise<{ fingerprintHash: string; now: number; longWindowStart: number }> {
   await ensureSubmissionProtectionSchema(env);
 
   const now = Date.now();
@@ -1001,7 +1110,7 @@ async function enforceSubmissionRateLimit(request: Request, env: Env): Promise<v
 
   if ((shortWindowCount ?? 0) >= SUBMISSION_MAX_PER_MINUTE) {
     throw new SubmissionGuardError(
-      "提交过于频繁，请 10 分钟后再试。",
+      "提交过于频繁，请 1 分钟后再试。",
       429,
       { "retry-after": String(Math.ceil(SUBMISSION_SHORT_WINDOW_MS / 1000)) },
     );
@@ -1015,13 +1124,20 @@ async function enforceSubmissionRateLimit(request: Request, env: Env): Promise<v
     );
   }
 
+  return { fingerprintHash, now, longWindowStart };
+}
+
+async function recordSubmissionAttempt(
+  env: Env,
+  attempt: { fingerprintHash: string; now: number; longWindowStart: number },
+): Promise<void> {
   await env.DB.batch([
     env.DB
       .prepare("INSERT INTO submission_attempts (fingerprint_hash, created_at) VALUES (?, ?)")
-      .bind(fingerprintHash, now),
+      .bind(attempt.fingerprintHash, attempt.now),
     env.DB
       .prepare("DELETE FROM submission_attempts WHERE created_at < ?")
-      .bind(longWindowStart),
+      .bind(attempt.longWindowStart),
   ]);
 }
 
@@ -1799,56 +1915,123 @@ async function warmLogoFromBundledAssets(request: Request, env: Env, key: string
   });
 }
 
-async function handleNavigationRequest(env: Env): Promise<Response> {
-  try {
-    const bootstrapped = await seedNavigationIfEmpty(env);
-    const categories = await readNavigationFromD1(env);
+function getEdgeCache(): Cache | null {
+  if (typeof caches === "undefined") {
+    return null;
+  }
 
-    return json(
-      {
-        categories,
-        source: bootstrapped ? "bootstrap" : "d1",
-      },
-      {
+  return (caches as unknown as { default?: Cache }).default ?? null;
+}
+
+function buildPublicCacheKey(request: Request, pathname: string): Request {
+  const url = new URL(request.url);
+  url.pathname = pathname;
+  url.search = "";
+  return new Request(url.toString(), { method: "GET" });
+}
+
+async function invalidatePublicNavigationCache(request: Request): Promise<void> {
+  const cache = getEdgeCache();
+
+  if (!cache) {
+    return;
+  }
+
+  await Promise.all([
+    cache.delete(buildPublicCacheKey(request, "/")),
+    cache.delete(buildPublicCacheKey(request, "/api/navigation")),
+  ]);
+}
+
+async function readOrBootstrapPublicNavigation(
+  env: Env,
+): Promise<{ categories: Category[]; source: "bootstrap" | "d1" }> {
+  const existing = await readNavigationFromD1(env);
+
+  if (existing.length > 0) {
+    return {
+      categories: existing,
+      source: "d1",
+    };
+  }
+
+  const bootstrapped = await seedNavigationIfEmpty(env);
+  const categories = await readNavigationFromD1(env);
+
+  return {
+    categories,
+    source: bootstrapped ? "bootstrap" : "d1",
+  };
+}
+
+async function loadPublicNavigation(
+  request: Request,
+  env: Env,
+  ctx?: ExecutionContextLike,
+): Promise<{ categories: Category[]; source: "bootstrap" | "d1" | "fallback" }> {
+  const cache = getEdgeCache();
+  const cacheKey = cache ? buildPublicCacheKey(request, "/api/navigation") : null;
+
+  if (cache && cacheKey) {
+    const cached = await cache.match(cacheKey);
+    if (cached) {
+      try {
+        const payload = await cached.json() as {
+          categories?: Category[];
+          source?: "bootstrap" | "d1";
+        };
+        if (Array.isArray(payload.categories)) {
+          return {
+            categories: payload.categories,
+            source: payload.source === "bootstrap" ? "bootstrap" : "d1",
+          };
+        }
+      } catch {
+        // Ignore malformed cache entry and fall through to D1.
+      }
+    }
+  }
+
+  try {
+    const result = await readOrBootstrapPublicNavigation(env);
+
+    if (cache && cacheKey) {
+      const cacheResponse = json(result, {
         headers: {
           "cache-control": NAVIGATION_CACHE_CONTROL,
         },
-      },
-    );
+      });
+      const cacheWrite = cache.put(cacheKey, cacheResponse);
+      if (ctx) {
+        ctx.waitUntil(cacheWrite);
+      } else {
+        await cacheWrite;
+      }
+    }
+
+    return result;
   } catch (error) {
     console.error("Failed to load navigation from D1.", error);
-
-    return json(
-      {
-        categories: mapStaticCategoriesToApiPayload(navigationCategories),
-        source: "fallback",
-      },
-      {
-        headers: {
-          "cache-control": "no-store",
-        },
-      },
-    );
-  }
-}
-
-async function loadPublicNavigation(env: Env): Promise<{ categories: Category[]; source: "bootstrap" | "d1" | "fallback" }> {
-  try {
-    const bootstrapped = await seedNavigationIfEmpty(env);
-    const categories = await readNavigationFromD1(env);
-
-    return {
-      categories,
-      source: bootstrapped ? "bootstrap" : "d1",
-    };
-  } catch (error) {
-    console.error("Failed to load navigation for homepage rendering.", error);
 
     return {
       categories: mapStaticCategoriesToApiPayload(navigationCategories),
       source: "fallback",
     };
   }
+}
+
+async function handleNavigationRequest(
+  request: Request,
+  env: Env,
+  ctx?: ExecutionContextLike,
+): Promise<Response> {
+  const result = await loadPublicNavigation(request, env, ctx);
+
+  return json(result, {
+    headers: {
+      "cache-control": result.source === "fallback" ? "no-store" : NAVIGATION_CACHE_CONTROL,
+    },
+  });
 }
 
 function renderSiteSidebar(categories: Category[]): string {
@@ -1865,15 +2048,15 @@ function renderSiteSidebar(categories: Category[]): string {
     "</span>",
     "</a>",
     '<div class="site-sidebar__actions">',
-    '<button type="button" class="site-sidebar__toggle site-sidebar__toggle--desktop" aria-label="切换侧边栏">',
+    '<button type="button" class="site-sidebar__toggle site-sidebar__toggle--desktop" aria-label="收起侧边栏">',
     '<span aria-hidden="true">≡</span>',
     "</button>",
     "</div>",
     "</header>",
-    '<div class="site-sidebar__intro">',
-    '<p class="site-sidebar__kicker">OIO</p>',
-    '<p class="site-sidebar__blurb">收集经常回访、值得长期保存的开发资源，把书签整理成真正可浏览的索引。</p>',
-    "</div>",
+    '<button type="button" class="site-sidebar__search" aria-label="搜索站点 (⌘K)">',
+    '<span class="site-sidebar__label">搜索站点</span>',
+    '<kbd class="site-sidebar__kbd">⌘K</kbd>',
+    "</button>",
     '<nav class="site-sidebar__nav" aria-label="分类导航">',
     categories.map((category, index) =>
       [
@@ -1883,11 +2066,11 @@ function renderSiteSidebar(categories: Category[]): string {
       ].join("")).join(""),
     "</nav>",
     '<div class="site-sidebar__footer">',
-    '<a href="/about" class="site-sidebar__secondary-link">',
-    '<span class="site-sidebar__label">关于本站</span>',
-    "</a>",
     '<a href="/#submit" class="site-sidebar__secondary-link">',
     '<span class="site-sidebar__label">我要投稿</span>',
+    "</a>",
+    '<a class="site-sidebar__secondary-link" href="https://github.com/maxhis/oio" target="_blank" rel="noreferrer">',
+    '<span class="site-sidebar__label">GitHub</span>',
     "</a>",
     "</div>",
     "</aside>",
@@ -1895,7 +2078,7 @@ function renderSiteSidebar(categories: Category[]): string {
 }
 
 function renderCategorySections(categories: Category[]): string {
-  return categories.map((category) =>
+  return categories.map((category, categoryIndex) =>
     [
       `<section id="${escapeHtml(category.title)}" class="category-section">`,
       '<header class="category-section__header">',
@@ -1904,12 +2087,13 @@ function renderCategorySections(categories: Category[]): string {
       '<div class="site-grid">',
       category.sites.map((site) => {
         const iconUrl = site.iconUrl ?? buildPublicLogoUrl(site.icon);
+        const loadingAttr = categoryIndex === 0 ? "" : ' loading="lazy"';
 
         return [
           '<article class="site-card">',
           `<a class="site-card__link" href="${escapeHtml(site.url)}" target="_blank" rel="noreferrer" aria-label="${escapeHtml(`${site.title} (${site.displayLink})`)}">`,
           '<div class="site-card__icon-wrap">',
-          `<img src="${escapeHtml(iconUrl)}" class="site-card__icon" width="44" height="44" alt="${escapeHtml(site.title)}" loading="lazy" decoding="async" />`,
+          `<img src="${escapeHtml(iconUrl)}" class="site-card__icon" width="44" height="44" alt="${escapeHtml(site.title)}"${loadingAttr} decoding="async" />`,
           "</div>",
           '<div class="site-card__body">',
           `<div class="site-card__title">${escapeHtml(site.title)}</div>`,
@@ -1939,11 +2123,14 @@ function renderHomePageHtml(categories: Category[]): string {
     '<span aria-hidden="true">≡</span>',
     "</button>",
     '<a href="/" class="site-mobilebar__brand">OIO</a>',
+    '<button type="button" class="site-mobilebar__toggle" aria-label="搜索站点">',
+    '<span aria-hidden="true">⌕</span>',
+    "</button>",
     "</header>",
     '<section class="hero-panel">',
     '<div class="hero-panel__content">',
-    '<h1 class="hero-panel__title">把常用开发资源整理成一份真正可浏览的索引。</h1>',
-    '<p class="hero-panel__description">从大前端到大后端，从学习资源到日常工具，把容易遗失在收藏夹里的站点按使用场景归档。</p>',
+    '<h1 class="hero-panel__title">少翻收藏夹，多写代码。</h1>',
+    '<p class="hero-panel__description">把散落在浏览器角落的开发工具、文档与灵感站点，按使用场景整理成一份随时可查的索引。</p>',
     "</div>",
     '<div class="hero-panel__stats">',
     '<div class="hero-stat">',
@@ -1968,7 +2155,11 @@ function renderHomePageHtml(categories: Category[]): string {
   ].join("");
 }
 
-async function handleHomePageRequest(request: Request, env: Env): Promise<Response> {
+async function handleHomePageRequest(
+  request: Request,
+  env: Env,
+  ctx?: ExecutionContextLike,
+): Promise<Response> {
   const assetUrl = new URL("/index.html", request.url);
   const assetResponse = await env.ASSETS.fetch(
     new Request(assetUrl.toString(), {
@@ -1981,7 +2172,7 @@ async function handleHomePageRequest(request: Request, env: Env): Promise<Respon
     return assetResponse;
   }
 
-  const navigation = await loadPublicNavigation(env);
+  const navigation = await loadPublicNavigation(request, env, ctx);
   const template = await assetResponse.text();
   const html = template
     .replace('class="page-body"', 'class="home-body"')
@@ -1993,7 +2184,7 @@ async function handleHomePageRequest(request: Request, env: Env): Promise<Respon
   const headers = new Headers(assetResponse.headers);
 
   headers.set("content-type", "text/html; charset=utf-8");
-  headers.set("cache-control", HOME_PAGE_CACHE_CONTROL);
+  headers.set("cache-control", navigation.source === "fallback" ? "no-store" : HOME_PAGE_CACHE_CONTROL);
   headers.delete("content-length");
   headers.delete("etag");
 
@@ -2054,10 +2245,11 @@ async function handleSubmissionRequest(request: Request, env: Env): Promise<Resp
       );
     }
 
-    await enforceSubmissionRateLimit(request, env);
+    const rateLimitAttempt = await checkSubmissionRateLimit(request, env);
     const message = buildSubmissionTelegramMessage(submission, request);
 
     await sendTelegramMessage(env, message);
+    await recordSubmissionAttempt(env, rateLimitAttempt);
 
     return json(
       { ok: true },
@@ -2651,93 +2843,131 @@ async function handleAssetRequest(request: Request, env: Env, pathname: string):
   return new Response("Not Found", { status: 404 });
 }
 
-const worker = {
-  async fetch(request: Request, env: Env): Promise<Response> {
-    const url = new URL(request.url);
-    const categoryDetailMatch = url.pathname.match(/^\/api\/admin\/categories\/(\d+)$/);
-    const siteDetailMatch = url.pathname.match(/^\/api\/admin\/sites\/(\d+)$/);
+function isNavigationMutatingAdminRoute(method: string, pathname: string): boolean {
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
+    return false;
+  }
 
-    if ((url.pathname === "/" || url.pathname === "/index.html") && (request.method === "GET" || request.method === "HEAD")) {
-      return handleHomePageRequest(request, env);
-    }
+  if (pathname === "/api/admin/sites/resolve" || pathname === "/api/admin/logos") {
+    return false;
+  }
 
-    if (url.pathname === "/api/navigation") {
-      return handleNavigationRequest(env);
-    }
+  return (
+    pathname === "/api/admin/navigation"
+    || pathname === "/api/admin/categories"
+    || pathname.startsWith("/api/admin/categories/")
+    || pathname === "/api/admin/sites"
+    || pathname.startsWith("/api/admin/sites/")
+  );
+}
 
-    if (url.pathname === "/api/submissions") {
-      return handleSubmissionRequest(request, env);
-    }
+async function routeWorkerRequest(
+  request: Request,
+  env: Env,
+  ctx?: ExecutionContextLike,
+): Promise<Response> {
+  const url = new URL(request.url);
+  const categoryDetailMatch = url.pathname.match(/^\/api\/admin\/categories\/(\d+)$/);
+  const siteDetailMatch = url.pathname.match(/^\/api\/admin\/sites\/(\d+)$/);
 
-    if (url.pathname === "/api/admin/session") {
-      return handleAdminSessionRequest(request, env);
-    }
+  if ((url.pathname === "/" || url.pathname === "/index.html") && (request.method === "GET" || request.method === "HEAD")) {
+    return handleHomePageRequest(request, env, ctx);
+  }
 
-    if (url.pathname === "/api/admin/navigation") {
-      return handleAdminNavigationRequest(request, env);
-    }
+  if (url.pathname === "/api/navigation") {
+    return handleNavigationRequest(request, env, ctx);
+  }
 
-    if (url.pathname === "/api/admin/categories") {
-      return handleAdminCategoriesRequest(request, env);
-    }
+  if (url.pathname === "/api/submissions") {
+    return handleSubmissionRequest(request, env);
+  }
 
-    if (url.pathname === "/api/admin/categories/reorder") {
-      return handleAdminCategoryReorderRequest(request, env);
-    }
+  if (url.pathname === "/api/admin/session") {
+    return handleAdminSessionRequest(request, env);
+  }
 
-    if (categoryDetailMatch) {
-      return handleAdminCategoryDetailRequest(
-        request,
-        env,
-        parsePositiveInteger(categoryDetailMatch[1], "Category id"),
-      );
-    }
+  if (url.pathname === "/api/admin/navigation") {
+    return handleAdminNavigationRequest(request, env);
+  }
 
-    if (url.pathname === "/api/admin/sites") {
-      return handleAdminSitesRequest(request, env);
-    }
+  if (url.pathname === "/api/admin/categories") {
+    return handleAdminCategoriesRequest(request, env);
+  }
 
-    if (url.pathname === "/api/admin/sites/resolve") {
-      return handleAdminSiteResolveRequest(request, env);
-    }
+  if (url.pathname === "/api/admin/categories/reorder") {
+    return handleAdminCategoryReorderRequest(request, env);
+  }
 
-    if (url.pathname === "/api/admin/logos") {
-      return handleAdminLogoRequest(request, env);
-    }
+  if (categoryDetailMatch) {
+    return handleAdminCategoryDetailRequest(
+      request,
+      env,
+      parsePositiveInteger(categoryDetailMatch[1], "Category id"),
+    );
+  }
 
-    if (url.pathname === "/api/admin/sites/reorder") {
-      return handleAdminSiteReorderRequest(request, env);
-    }
+  if (url.pathname === "/api/admin/sites") {
+    return handleAdminSitesRequest(request, env);
+  }
 
-    if (siteDetailMatch) {
-      return handleAdminSiteDetailRequest(
-        request,
-        env,
-        parsePositiveInteger(siteDetailMatch[1], "Site id"),
-      );
-    }
+  if (url.pathname === "/api/admin/sites/resolve") {
+    return handleAdminSiteResolveRequest(request, env);
+  }
 
-    if (url.pathname.startsWith("/api/assets/")) {
-      return handleAssetRequest(request, env, url.pathname);
-    }
+  if (url.pathname === "/api/admin/logos") {
+    return handleAdminLogoRequest(request, env);
+  }
 
-    if (isAdminAppPath(url.pathname)) {
-      const identity = getAdminIdentity(request, env);
+  if (url.pathname === "/api/admin/sites/reorder") {
+    return handleAdminSiteReorderRequest(request, env);
+  }
 
-      if (!identity) {
-        return new Response("Cloudflare Access authentication required for /admin.", {
-          status: 401,
-          headers: {
-            "content-type": "text/plain; charset=utf-8",
-            "cache-control": "private, no-store",
-          },
-        });
-      }
+  if (siteDetailMatch) {
+    return handleAdminSiteDetailRequest(
+      request,
+      env,
+      parsePositiveInteger(siteDetailMatch[1], "Site id"),
+    );
+  }
 
-      return env.ASSETS.fetch(request);
+  if (url.pathname.startsWith("/api/assets/")) {
+    return handleAssetRequest(request, env, url.pathname);
+  }
+
+  if (isAdminAppPath(url.pathname)) {
+    const identity = getAdminIdentity(request, env);
+
+    if (!identity) {
+      return new Response("Cloudflare Access authentication required for /admin.", {
+        status: 401,
+        headers: {
+          "content-type": "text/plain; charset=utf-8",
+          "cache-control": "private, no-store",
+        },
+      });
     }
 
     return env.ASSETS.fetch(request);
+  }
+
+  return env.ASSETS.fetch(request);
+}
+
+const worker = {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContextLike): Promise<Response> {
+    const url = new URL(request.url);
+    const response = await routeWorkerRequest(request, env, ctx);
+
+    if (response.ok && isNavigationMutatingAdminRoute(request.method, url.pathname)) {
+      const invalidation = invalidatePublicNavigationCache(request);
+      if (ctx) {
+        ctx.waitUntil(invalidation);
+      } else {
+        await invalidation;
+      }
+    }
+
+    return response;
   },
 };
 
