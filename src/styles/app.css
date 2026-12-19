@@ -467,29 +467,6 @@ dialog.oio-dialog::backdrop {
   backdrop-filter: blur(14px);
 }
 
-dialog.submission-modal {
-  width: min(34rem, calc(100vw - 2rem));
-  max-height: min(90vh, 52rem);
-  overflow: auto;
-  padding: 1.4rem;
-  border-radius: 1.7rem;
-}
-
-.submission-modal__header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-bottom: 1.2rem;
-}
-
-.submission-modal__header h1 {
-  margin: 0.35rem 0 0.4rem;
-  font-size: clamp(1.45rem, 2vw, 1.9rem);
-  line-height: 1.1;
-  letter-spacing: -0.03em;
-}
-
 dialog.search-modal {
   width: min(38rem, calc(100vw - 2rem));
   max-height: min(82vh, 42rem);
@@ -638,13 +615,7 @@ dialog.search-modal[open] {
   font-size: 0.7rem;
 }
 
-.submission-modal__header p {
-  margin: 0;
-  color: var(--muted);
-  line-height: 1.7;
-}
-
-.submission-modal__close {
+.search-modal__close {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -661,153 +632,10 @@ dialog.search-modal[open] {
     box-shadow var(--duration-fast) ease;
 }
 
-.submission-modal__close:hover {
+.search-modal__close:hover {
   transform: translateY(-1px);
   background: #fff;
   box-shadow: 0 14px 28px rgba(58, 44, 27, 0.14);
-}
-
-.submission-form {
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-}
-
-.submission-field {
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
-}
-
-.submission-field--honeypot {
-  position: absolute;
-  left: -9999px;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  pointer-events: none;
-}
-
-.submission-field__label {
-  font-size: 0.92rem;
-  font-weight: 700;
-}
-
-.submission-field__label em {
-  font-style: normal;
-  color: var(--muted);
-  font-weight: 500;
-}
-
-.submission-field input,
-.submission-field textarea {
-  width: 100%;
-  padding: 0.95rem 1rem;
-  border-radius: 1rem;
-  border: 1px solid rgba(76, 61, 46, 0.14);
-  background: rgba(255, 255, 255, 0.88);
-  color: var(--text);
-  transition:
-    border-color var(--duration-fast) ease,
-    box-shadow var(--duration-fast) ease,
-    background-color var(--duration-fast) ease,
-    transform var(--duration-fast) var(--ease-out-quart);
-}
-
-.submission-field textarea {
-  min-height: 8rem;
-  resize: vertical;
-}
-
-.submission-field input::placeholder,
-.submission-field textarea::placeholder {
-  color: color-mix(in srgb, var(--muted) 78%, white);
-}
-
-.submission-field input:focus,
-.submission-field textarea:focus {
-  outline: none;
-  transform: translateY(-1px);
-  border-color: rgba(31, 122, 90, 0.32);
-  box-shadow: 0 0 0 4px rgba(31, 122, 90, 0.12);
-  background: #fff;
-}
-
-.submission-field__hint {
-  align-self: flex-end;
-  font-size: 0.78rem;
-  color: var(--muted);
-}
-
-.submission-feedback {
-  margin: 0;
-  padding: 0.85rem 0.95rem;
-  border-radius: 1rem;
-  line-height: 1.6;
-  animation: feedback-settle 320ms var(--ease-out-quart);
-}
-
-.submission-feedback--error {
-  color: #8a2f23;
-  background: rgba(191, 71, 54, 0.09);
-  border: 1px solid rgba(191, 71, 54, 0.18);
-}
-
-.submission-feedback--success {
-  color: var(--accent-strong);
-  background: rgba(31, 122, 90, 0.1);
-  border: 1px solid rgba(31, 122, 90, 0.2);
-}
-
-.submission-modal__actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 0.75rem;
-}
-
-.submission-button {
-  position: relative;
-  min-height: 2.9rem;
-  padding: 0.7rem 1.15rem;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  font-weight: 700;
-  overflow: hidden;
-  transition: transform 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
-}
-
-.submission-button:disabled {
-  cursor: wait;
-  opacity: 0.68;
-}
-
-.submission-button--ghost {
-  border-color: rgba(76, 61, 46, 0.12);
-  background: rgba(255, 255, 255, 0.75);
-}
-
-.submission-button--primary {
-  color: #f8f5ef;
-  background: linear-gradient(135deg, var(--accent), var(--accent-strong));
-  box-shadow: 0 16px 28px rgba(21, 82, 61, 0.26);
-}
-
-.submission-button--primary::after {
-  content: "";
-  position: absolute;
-  inset: 1px;
-  border-radius: inherit;
-  background: linear-gradient(120deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0));
-  opacity: 0.7;
-  pointer-events: none;
-}
-
-.submission-button:not(:disabled):hover {
-  transform: translateY(-1px) scale(1.01);
-}
-
-.submission-button--primary:not(:disabled):hover {
-  box-shadow: 0 22px 34px rgba(21, 82, 61, 0.3);
 }
 
 .site-mobilebar {
@@ -996,10 +824,7 @@ dialog.search-modal[open] {
 .site-sidebar__link:focus-visible,
 .site-sidebar__secondary-link:focus-visible,
 .site-sidebar__toggle:focus-visible,
-.submission-modal__close:focus-visible,
-.submission-button:focus-visible,
-.submission-field input:focus-visible,
-.submission-field textarea:focus-visible,
+.search-modal__close:focus-visible,
 .site-mobilebar__toggle:focus-visible,
 .site-footer a:focus-visible,
 .not-found-panel__link:focus-visible {
@@ -1477,10 +1302,6 @@ dialog.search-modal[open] {
     grid-template-columns: 1fr;
   }
 
-  .submission-modal {
-    width: min(32rem, 100%);
-  }
-
   .about-panel {
     grid-template-columns: 1fr;
   }
@@ -1509,11 +1330,6 @@ dialog.search-modal[open] {
     grid-template-columns: 1fr;
   }
 
-  dialog.submission-modal {
-    padding: 1.15rem;
-    border-radius: 1.35rem;
-  }
-
   .site-card__icon-wrap {
     width: 2.5rem;
     height: 2.5rem;
@@ -1526,12 +1342,6 @@ dialog.search-modal[open] {
 
   .site-footer__text {
     text-align: left;
-  }
-
-  .submission-modal__header,
-  .submission-modal__actions {
-    flex-direction: column;
-    align-items: stretch;
   }
 }
 

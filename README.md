@@ -23,7 +23,7 @@
 
 ## 部署前必做
 
-### 1. 替换品牌和域名
+### 替换品牌和域名
 
 这个仓库默认包含以下作者相关内容：
 
@@ -48,21 +48,6 @@ rg -n "oio\.15tar\.com|oio-logos\.15tar\.com|go\.15tar\.com|iStar" src worker RE
 - [`src/views/HomeView.vue`](./src/views/HomeView.vue)
 - [`src/views/AboutView.vue`](./src/views/AboutView.vue)
 - [`worker/index.ts`](./worker/index.ts)
-
-### 2. 决定是否保留“投稿”功能
-
-公开投稿接口 `/api/submissions` 会把用户提交的网站信息转发到 Telegram。
-
-如果你要保留这个功能，需要配置：
-
-- `TELEGRAM_BOT_TOKEN`
-- `TELEGRAM_CHAT_ID`
-
-如果你不打算使用投稿功能：
-
-- 可以不配置这两个 secret
-- 但当前 UI 仍然会显示“我要投稿”，提交时接口会失败
-- 最好同步移除或隐藏前端投稿入口
 
 ## 先决条件
 
@@ -131,18 +116,11 @@ VITE_CLARITY_PROJECT_ID=xxxxxxxxxx
 
 ### 本地后台登录
 
-如果你需要本地访问 `/admin`，创建 `.dev.vars`：
+在 `.dev.vars` 中设置本地模拟身份，便可访问本地 `/admin`。该变量仅在本地开发时生效。
 
 ```bash
 ADMIN_DEV_USER_EMAIL=local-dev@example.com
-TELEGRAM_BOT_TOKEN=123456:example-token
-TELEGRAM_CHAT_ID=123456789
 ```
-
-说明：
-
-- `ADMIN_DEV_USER_EMAIL` 用于本地模拟后台身份
-- `TELEGRAM_*` 只在你要本地测试投稿时需要
 
 ## Cloudflare 自托管部署
 
@@ -215,31 +193,6 @@ pnpm cf:d1:migrate:remote
 ```
 
 schema 位于 [`migrations/0001_navigation.sql`](./migrations/0001_navigation.sql)。
-
-### 5. 配置运行时变量和 Secret
-
-至少考虑这些变量：
-
-- `ADMIN_DEV_USER_EMAIL`
-- `TELEGRAM_BOT_TOKEN`
-- `TELEGRAM_CHAT_ID`
-
-线上推荐：
-
-- 本地开发用 `.dev.vars`
-- 生产环境用 `wrangler secret put`
-
-例如：
-
-```bash
-wrangler secret put TELEGRAM_BOT_TOKEN
-wrangler secret put TELEGRAM_CHAT_ID
-```
-
-说明：
-
-- `ADMIN_DEV_USER_EMAIL` 只用于本地开发，不建议在线上依赖
-- `TELEGRAM_*` 不配置不会影响首页浏览，但会导致投稿接口不可用
 
 ## 配置 Cloudflare Access
 
@@ -342,14 +295,6 @@ wrangler deploy --keep-vars
 - 访问路径不在受保护范围里
 - 本地开发没设置 `ADMIN_DEV_USER_EMAIL`
 
-### 投稿一直失败
-
-通常是：
-
-- 没配置 `TELEGRAM_BOT_TOKEN`
-- 没配置 `TELEGRAM_CHAT_ID`
-- Telegram bot 没有权限向目标 chat 发送消息
-
 ### 新 migration 没生效
 
 Cloudflare Git 自动部署不会自动帮你执行 D1 migration。  
@@ -376,4 +321,3 @@ pnpm cf:deploy
 - R2 public custom domain 已生效
 - `/` 能正常打开，并能看到真实正文而不是空壳
 - `/admin` 已被 Cloudflare Access 保护
-- 如果保留投稿功能，`TELEGRAM_*` 已配置完成

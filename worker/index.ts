@@ -48,8 +48,6 @@ interface Env {
   DB: D1DatabaseLike;
   LOGOS: R2BucketLike;
   ADMIN_DEV_USER_EMAIL?: string;
-  TELEGRAM_BOT_TOKEN?: string;
-  TELEGRAM_CHAT_ID?: string;
 }
 
 interface CategoryRow {
@@ -117,13 +115,6 @@ interface StoredAdminLogo {
   iconUrl: string;
 }
 
-interface SiteSubmissionPayload {
-  website: string;
-  description: string;
-  contact: string;
-  company: string;
-}
-
 const LONG_CACHE_CONTROL = "public, max-age=31536000, immutable";
 const NAVIGATION_CACHE_CONTROL = "public, max-age=300, stale-while-revalidate=3600";
 const HOME_PAGE_CACHE_CONTROL = "public, max-age=0, must-revalidate";
@@ -135,24 +126,6 @@ const ADMIN_LOGO_MAX_BYTES = 2_500_000;
 const REMOTE_FETCH_TIMEOUT_MS = 8_000;
 const ICON_FETCH_TIMEOUT_MS = 5_000;
 const MAX_ICON_CANDIDATES = 6;
-const SUBMISSION_SHORT_WINDOW_MS = 60 * 1000;
-const SUBMISSION_LONG_WINDOW_MS = 24 * 60 * 60 * 1000;
-const SUBMISSION_MAX_PER_MINUTE = 3;
-const SUBMISSION_MAX_PER_DAY = 15;
-
-let hasEnsuredSubmissionSchema = false;
-
-class SubmissionGuardError extends Error {
-  status: number;
-  headers?: HeadersInit;
-
-  constructor(message: string, status: number, headers?: HeadersInit) {
-    super(message);
-    this.name = "SubmissionGuardError";
-    this.status = status;
-    this.headers = headers;
-  }
-}
 
 function json(data: unknown, init?: ResponseInit): Response {
   return new Response(JSON.stringify(data), {
@@ -215,20 +188,6 @@ function serializeBootstrapData(value: unknown): string {
 
 function normalizeOptionalString(value: unknown): string {
   return typeof value === "string" ? collapseWhitespace(value.trim()) : "";
-}
-
-function normalizeMultilineText(value: unknown): string {
-  if (typeof value !== "string") {
-    return "";
-  }
-
-  return value
-    .replace(/\r\n?/g, "\n")
-    .split("\n")
-    .map((line) => line.trim())
-    .join("\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
 }
 
 function normalizeExternalUrl(value: unknown): string {
@@ -564,12 +523,6 @@ function toHex(buffer: ArrayBuffer): string {
 
 async function sha1Hex(buffer: ArrayBuffer): Promise<string> {
   const hashBuffer = await crypto.subtle.digest("SHA-1", buffer);
-  return toHex(hashBuffer);
-}
-
-async function sha256HexText(value: string): Promise<string> {
-  const buffer = new TextEncoder().encode(value);
-  const hashBuffer = await crypto.subtle.digest("SHA-256", buffer);
   return toHex(hashBuffer);
 }
 
@@ -972,175 +925,6 @@ function normalizeSiteFields(
   };
 }
 
-function normalizeSubmissionFields(value: unknown): SiteSubmissionPayload {
-  if (!isRecord(value)) {
-    throw new Error("投稿内容格式不正确。");
-  }
-
-  let website = "";
-
-  try {
-    website = normalizeExternalUrl(value.website);
-  } catch {
-    throw new Error("请填写有效的网站地址。");
-  }
-
-  const description = normalizeMultilineText(value.description);
-  const contact = normalizeMultilineText(value.contact);
-  const company = normalizeOptionalString(value.company);
-
-  if (!website) {
-    throw new Error("请填写网站地址。");
-  }
-
-  if (!description) {
-    throw new Error("请填写站点简介。");
-  }
-
-  if (description.length > 1200) {
-    throw new Error("站点简介请控制在 1200 字以内。");
-  }
-
-  if (contact.length > 200) {
-    throw new Error("联系方式请控制在 200 字以内。");
-  }
-
-  return {
-    website,
-    description,
-    contact,
-    company,
-  };
-}
-
-function parseUrlLike(value: string): URL | null {
-  try {
-    return new URL(value);
-  } catch {
-    return null;
-  }
-}
-
-function isLoopbackHostname(hostname: string): boolean {
-  return hostname === "127.0.0.1" || hostname === "localhost";
-}
-
-function hasAllowedSubmissionOrigin(request: Request): boolean {
-  const requestUrl = new URL(request.url);
-  const originHeader = request.headers.get("origin")?.trim() ?? "";
-  const refererHeader = request.headers.get("referer")?.trim() ?? "";
-  const sourceUrl = parseUrlLike(originHeader) ?? parseUrlLike(refererHeader);
-
-  if (!sourceUrl) {
-    return isLoopbackHostname(requestUrl.hostname);
-  }
-
-  if (isLoopbackHostname(requestUrl.hostname)) {
-    return isLoopbackHostname(sourceUrl.hostname);
-  }
-
-  return sourceUrl.protocol === requestUrl.protocol && sourceUrl.hostname === requestUrl.hostname;
-}
-
-function isJsonRequest(request: Request): boolean {
-  const contentType = request.headers.get("content-type")?.toLowerCase() ?? "";
-  return contentType.includes("application/json");
-}
-
-function getSubmissionClientFingerprintSource(request: Request): string {
-  const ip = request.headers.get("cf-connecting-ip")?.trim() ?? "";
-  const userAgent = request.headers.get("user-agent")?.trim() ?? "";
-  const country = request.headers.get("cf-ipcountry")?.trim() ?? "";
-
-  return [ip || "unknown-ip", userAgent || "unknown-ua", country || "unknown-country"].join("|");
-}
-
-async function ensureSubmissionProtectionSchema(env: Env): Promise<void> {
-  if (hasEnsuredSubmissionSchema) {
-    return;
-  }
-
-  await env.DB.batch([
-    env.DB.prepare(`
-      CREATE TABLE IF NOT EXISTS submission_attempts (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        fingerprint_hash TEXT NOT NULL,
-        created_at INTEGER NOT NULL
-      )
-    `),
-    env.DB.prepare(`
-      CREATE INDEX IF NOT EXISTS idx_submission_attempts_fingerprint_created_at
-      ON submission_attempts (fingerprint_hash, created_at DESC)
-    `),
-    env.DB.prepare(`
-      CREATE INDEX IF NOT EXISTS idx_submission_attempts_created_at
-      ON submission_attempts (created_at DESC)
-    `),
-  ]);
-
-  hasEnsuredSubmissionSchema = true;
-}
-
-async function checkSubmissionRateLimit(
-  request: Request,
-  env: Env,
-): Promise<{ fingerprintHash: string; now: number; longWindowStart: number }> {
-  await ensureSubmissionProtectionSchema(env);
-
-  const now = Date.now();
-  const shortWindowStart = now - SUBMISSION_SHORT_WINDOW_MS;
-  const longWindowStart = now - SUBMISSION_LONG_WINDOW_MS;
-  const fingerprintHash = await sha256HexText(getSubmissionClientFingerprintSource(request));
-  const shortWindowCount = await env.DB
-    .prepare(`
-      SELECT COUNT(*) AS count
-      FROM submission_attempts
-      WHERE fingerprint_hash = ? AND created_at >= ?
-    `)
-    .bind(fingerprintHash, shortWindowStart)
-    .first<number>("count");
-  const longWindowCount = await env.DB
-    .prepare(`
-      SELECT COUNT(*) AS count
-      FROM submission_attempts
-      WHERE fingerprint_hash = ? AND created_at >= ?
-    `)
-    .bind(fingerprintHash, longWindowStart)
-    .first<number>("count");
-
-  if ((shortWindowCount ?? 0) >= SUBMISSION_MAX_PER_MINUTE) {
-    throw new SubmissionGuardError(
-      "提交过于频繁，请 1 分钟后再试。",
-      429,
-      { "retry-after": String(Math.ceil(SUBMISSION_SHORT_WINDOW_MS / 1000)) },
-    );
-  }
-
-  if ((longWindowCount ?? 0) >= SUBMISSION_MAX_PER_DAY) {
-    throw new SubmissionGuardError(
-      "今天的投稿次数已达到上限，请明天再试。",
-      429,
-      { "retry-after": String(Math.ceil(SUBMISSION_LONG_WINDOW_MS / 1000)) },
-    );
-  }
-
-  return { fingerprintHash, now, longWindowStart };
-}
-
-async function recordSubmissionAttempt(
-  env: Env,
-  attempt: { fingerprintHash: string; now: number; longWindowStart: number },
-): Promise<void> {
-  await env.DB.batch([
-    env.DB
-      .prepare("INSERT INTO submission_attempts (fingerprint_hash, created_at) VALUES (?, ?)")
-      .bind(attempt.fingerprintHash, attempt.now),
-    env.DB
-      .prepare("DELETE FROM submission_attempts WHERE created_at < ?")
-      .bind(attempt.longWindowStart),
-  ]);
-}
-
 function mapSiteRowToAdminRecord(site: SiteRow): AdminSiteRecord {
   return {
     id: site.id,
@@ -1296,64 +1080,6 @@ function getAdminIdentity(request: Request, env: Env): AdminIdentity | null {
 
 function isAdminAppPath(pathname: string): boolean {
   return pathname === "/admin" || pathname.startsWith("/admin/");
-}
-
-function buildSubmissionTelegramMessage(submission: SiteSubmissionPayload, request: Request): string {
-  const submittedAt = new Date().toISOString();
-  const userAgent = request.headers.get("user-agent")?.trim().slice(0, 280) ?? "";
-  const forwardedFor = request.headers.get("cf-connecting-ip")?.trim() ?? "";
-  const details = [
-    "oio 投稿",
-    "",
-    `网站: ${submission.website}`,
-    "",
-    "简介:",
-    submission.description,
-    "",
-    `联系方式: ${submission.contact || "未填写"}`,
-    `提交时间: ${submittedAt}`,
-  ];
-
-  if (forwardedFor) {
-    details.push(`来源 IP: ${forwardedFor}`);
-  }
-
-  if (userAgent) {
-    details.push(`User-Agent: ${userAgent}`);
-  }
-
-  return details.join("\n");
-}
-
-async function sendTelegramMessage(env: Env, text: string): Promise<void> {
-  if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) {
-    throw new Error("submission-channel-unavailable");
-  }
-
-  const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json; charset=utf-8",
-    },
-    body: JSON.stringify({
-      chat_id: env.TELEGRAM_CHAT_ID,
-      text,
-      disable_web_page_preview: true,
-    }),
-  });
-
-  if (!response.ok) {
-    const body = await response.text();
-    console.error("Telegram sendMessage failed.", response.status, body);
-    throw new Error("submission-delivery-failed");
-  }
-
-  const payload = await response.json() as { ok?: boolean };
-
-  if (!payload.ok) {
-    console.error("Telegram API returned a non-ok payload.", payload);
-    throw new Error("submission-delivery-failed");
-  }
 }
 
 async function seedNavigationIfEmpty(env: Env): Promise<boolean> {
@@ -2066,9 +1792,6 @@ function renderSiteSidebar(categories: Category[]): string {
       ].join("")).join(""),
     "</nav>",
     '<div class="site-sidebar__footer">',
-    '<a href="/#submit" class="site-sidebar__secondary-link">',
-    '<span class="site-sidebar__label">我要投稿</span>',
-    "</a>",
     '<a class="site-sidebar__secondary-link" href="https://github.com/maxhis/oio" target="_blank" rel="noreferrer">',
     '<span class="site-sidebar__label">GitHub</span>',
     "</a>",
@@ -2193,105 +1916,6 @@ async function handleHomePageRequest(
     statusText: assetResponse.statusText,
     headers,
   });
-}
-
-async function handleSubmissionRequest(request: Request, env: Env): Promise<Response> {
-  if (request.method !== "POST") {
-    return new Response("Method Not Allowed", {
-      status: 405,
-      headers: {
-        Allow: "POST",
-      },
-    });
-  }
-
-  if (!hasAllowedSubmissionOrigin(request)) {
-    return json(
-      { error: "投稿来源无效，请直接在本站页面中提交。" },
-      {
-        status: 403,
-        headers: {
-          "cache-control": "no-store",
-        },
-      },
-    );
-  }
-
-  if (!isJsonRequest(request)) {
-    return json(
-      { error: "投稿请求格式不正确。" },
-      {
-        status: 400,
-        headers: {
-          "cache-control": "no-store",
-        },
-      },
-    );
-  }
-
-  try {
-    const body = await parseJsonBody(request);
-    const submission = normalizeSubmissionFields(body);
-
-    if (submission.company) {
-      return json(
-        { ok: true },
-        {
-          status: 202,
-          headers: {
-            "cache-control": "no-store",
-          },
-        },
-      );
-    }
-
-    const rateLimitAttempt = await checkSubmissionRateLimit(request, env);
-    const message = buildSubmissionTelegramMessage(submission, request);
-
-    await sendTelegramMessage(env, message);
-    await recordSubmissionAttempt(env, rateLimitAttempt);
-
-    return json(
-      { ok: true },
-      {
-        status: 201,
-        headers: {
-          "cache-control": "no-store",
-        },
-      },
-    );
-  } catch (error) {
-    if (error instanceof SubmissionGuardError) {
-      return json(
-        { error: error.message },
-        {
-          status: error.status,
-          headers: {
-            "cache-control": "no-store",
-            ...error.headers,
-          },
-        },
-      );
-    }
-
-    const message = error instanceof Error ? error.message : "Failed to submit site.";
-    const isDeliveryError = message === "submission-channel-unavailable"
-      || message === "submission-delivery-failed";
-
-    return json(
-      {
-        error: isDeliveryError
-          ? "投稿通道暂时不可用，请稍后再试。"
-          : message,
-      },
-      {
-        status: isDeliveryError ? 503 : 400,
-        headers: {
-          "cache-control": "no-store",
-        },
-      },
-    );
-  }
 }
 
 async function handleAdminSessionRequest(request: Request, env: Env): Promise<Response> {
@@ -2878,10 +2502,6 @@ async function routeWorkerRequest(
     return handleNavigationRequest(request, env, ctx);
   }
 
-  if (url.pathname === "/api/submissions") {
-    return handleSubmissionRequest(request, env);
-  }
-
   if (url.pathname === "/api/admin/session") {
     return handleAdminSessionRequest(request, env);
   }
@@ -2932,6 +2552,10 @@ async function routeWorkerRequest(
 
   if (url.pathname.startsWith("/api/assets/")) {
     return handleAssetRequest(request, env, url.pathname);
+  }
+
+  if (url.pathname.startsWith("/api/")) {
+    return new Response("Not Found", { status: 404 });
   }
 
   if (isAdminAppPath(url.pathname)) {

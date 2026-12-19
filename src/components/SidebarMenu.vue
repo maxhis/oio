@@ -15,13 +15,11 @@
     (event: "toggleSidebar"): void;
     (event: "toggleMobileMenu"): void;
     (event: "selectCategory", title: string): void;
-    (event: "openSubmissionModal"): void;
     (event: "openSearchModal"): void;
   }>();
 
   const MenuIcon = uiIcons.menu;
   const CloseIcon = uiIcons.close;
-  const MailIcon = uiIcons.mail;
   const GithubIcon = uiIcons.github;
   const SearchIcon = uiIcons.search;
 
@@ -82,15 +80,6 @@
     </nav>
 
     <div class="site-sidebar__footer">
-      <button
-        type="button"
-        class="site-sidebar__secondary-link"
-        :title="isCollapsed ? '我要投稿' : undefined"
-        @click="emit('openSubmissionModal')"
-      >
-        <MailIcon :size="18" :stroke-width="2" />
-        <span class="site-sidebar__label">我要投稿</span>
-      </button>
       <a
         class="site-sidebar__secondary-link"
         href="https://github.com/maxhis/oio"
